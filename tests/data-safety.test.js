@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const D = require("../data-safety.js");
 const E = D.ENTRIES_KEY;
 const S = D.SETTINGS_KEY;
+const P = D.PREFERENCES_KEY;
 
 function record(id, overrides = {}) {
   return {
@@ -34,6 +35,7 @@ const storage = memoryStore({ [E]: oldEntries, [S]: oldSettings });
 const parsed = D.parseBackup(JSON.stringify(backup));
 assert.deepEqual(parsed, { entries: original, settings });
 assert.deepEqual(D.parseBackup({ storage: { [E]: original, [S]: settings } }), parsed);
+assert.deepEqual(D.parseBackup({ storage: { [E]: oldEntries, [S]: oldSettings } }), parsed);
 assert.deepEqual(D.parseBackup({ entries: [] }), { entries: [], settings: null });
 assert.equal(D.mergeEntries([], parsed.entries).length, 230);
 assert.deepEqual(D.mergeEntries(original, original), original);
@@ -89,6 +91,27 @@ assert.deepEqual(D.read(empty, E, []), []);
 assert.equal(D.backupBeforeUpdate(empty, "v12").created, false);
 D.writeImport(empty, original, settings);
 assert.equal(D.read(empty, E, []).length, 230);
+
+const preferences = { theme: "dark", favorites: [{ drinkId: "beer", amount: 500, abv: 5 }], dryDays: ["2026-12-27"] };
+const prefStorage = memoryStore({ [E]: oldEntries, [S]: oldSettings, [P]: JSON.stringify(preferences) });
+assert.deepEqual(D.read(prefStorage, P, {}), preferences);
+assert.deepEqual(D.parseBackup({ ...backup, preferences }).preferences, preferences);
+assert.deepEqual(D.parseBackup({ storage: { [E]: oldEntries, [P]: JSON.stringify(preferences) } }).preferences, preferences);
+assert.throws(() => D.parseBackup({ entries: [], preferences: [] }), /nuostatų/);
+const prefSnapshot = D.backupBeforeUpdate(prefStorage, "v12");
+assert.deepEqual(D.parseBackup(D.readRecovery(prefStorage, prefSnapshot.key)).preferences, preferences);
+const expected = { [E]: original, [S]: settings, [P]: preferences };
+const nextPreferences = { ...preferences, theme: "light" };
+prefStorage.failOnceKey = P;
+assert.throws(() => D.writeImport(prefStorage, [], { ...settings, weekly: 12 }, expected, nextPreferences), /atkurti/);
+assert.equal(prefStorage.getItem(E), oldEntries);
+assert.equal(prefStorage.getItem(S), oldSettings);
+assert.deepEqual(D.read(prefStorage, P, {}), preferences);
+D.writeImport(prefStorage, original, settings, expected, nextPreferences);
+assert.deepEqual(D.read(prefStorage, P, {}), nextPreferences);
+assert.throws(() => D.writeImport(prefStorage, original, settings, expected, preferences), /kitame lange/);
+D.write(prefStorage, P, preferences, nextPreferences);
+assert.deepEqual(D.read(prefStorage, P, {}), preferences);
 
 const csv = D.toCsv([record("x", { drink: '=SUM("evil")' })]);
 assert.ok(csv.startsWith("\uFEFF"));

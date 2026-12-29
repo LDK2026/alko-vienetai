@@ -9,9 +9,10 @@
 
   const ENTRIES_KEY = "alko.entries";
   const SETTINGS_KEY = "alko.settings";
+  const PREFERENCES_KEY = "alko.preferences.v12";
   const PREVIOUS_KEY = "alko.backup.previous";
   const BACKUP_PREFIX = "alko.backup.before.";
-  const KEYS = [ENTRIES_KEY, SETTINGS_KEY];
+  const KEYS = [ENTRIES_KEY, SETTINGS_KEY, PREFERENCES_KEY];
   const APP_NAME = "Alko Vienetai";
   const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
@@ -68,6 +69,11 @@
     return settings;
   }
 
+  function validatePreferences(preferences) {
+    if (!isObject(preferences)) fail("Netinkamas programėlės nuostatų formatas. Duomenys nebuvo pakeisti.");
+    return preferences;
+  }
+
   // Equality is independent of property order, but preserves all record fields.
   function canonical(value) {
     if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
@@ -97,6 +103,8 @@
     // storage-only v1 files, and locally generated raw recovery snapshots.
     let entries;
     let settings;
+    let preferences;
+    let hasPreferences = false;
     let hasEntries = false;
     let hasSettings = false;
 
@@ -113,12 +121,25 @@
       hasSettings = true;
     }
 
+    function acceptPreferences(value) {
+      validatePreferences(value);
+      if (hasPreferences && !equal(preferences, value)) fail("Kopijoje pateiktos nesutampančios programėlės nuostatos.");
+      preferences = value;
+      hasPreferences = true;
+    }
+
+    if (own(payload, "preferences")) acceptPreferences(payload.preferences);
     if (own(payload, "entries")) acceptEntries(payload.entries);
     if (own(payload, "settings")) acceptSettings(payload.settings);
     if (own(payload, "storage")) {
       if (!isObject(payload.storage)) fail("Netinkama kopijos saugyklos struktūra.");
-      if (own(payload.storage, ENTRIES_KEY)) acceptEntries(payload.storage[ENTRIES_KEY]);
-      if (own(payload.storage, SETTINGS_KEY)) acceptSettings(payload.storage[SETTINGS_KEY]);
+      function storageValue(key) {
+        const value = payload.storage[key];
+        return typeof value === "string" ? parseJson(value, "Kopijoje vietiniai duomenys neįskaitomi.") : value;
+      }
+      if (own(payload.storage, ENTRIES_KEY) && payload.storage[ENTRIES_KEY] !== null) acceptEntries(storageValue(ENTRIES_KEY));
+      if (own(payload.storage, SETTINGS_KEY) && payload.storage[SETTINGS_KEY] !== null) acceptSettings(storageValue(SETTINGS_KEY));
+      if (own(payload.storage, PREFERENCES_KEY) && payload.storage[PREFERENCES_KEY] !== null) acceptPreferences(storageValue(PREFERENCES_KEY));
     }
     if (own(payload, "rawStorage")) {
       if (!isObject(payload.rawStorage)) fail("Netinkama vietinės kopijos struktūra.");
@@ -130,10 +151,16 @@
         if (typeof payload.rawStorage[SETTINGS_KEY] !== "string") fail("Netinkama vietinė nustatymų kopija.");
         acceptSettings(parseJson(payload.rawStorage[SETTINGS_KEY], "Nepavyko perskaityti vietinės nustatymų kopijos."));
       }
+      if (own(payload.rawStorage, PREFERENCES_KEY) && payload.rawStorage[PREFERENCES_KEY] !== null) {
+        if (typeof payload.rawStorage[PREFERENCES_KEY] !== "string") fail("Netinkama vietinė nuostatų kopija.");
+        acceptPreferences(parseJson(payload.rawStorage[PREFERENCES_KEY], "Nepavyko perskaityti vietinės nuostatų kopijos."));
+      }
     }
 
-    if (!hasEntries && !hasSettings) fail("Faile nerasta Alko Vienetai duomenų.");
-    return { entries: hasEntries ? entries : [], settings: hasSettings ? settings : null };
+    if (!hasEntries && !hasSettings && !hasPreferences) fail("Faile nerasta Alko Vienetai duomenų.");
+    const result = { entries: hasEntries ? entries : [], settings: hasSettings ? settings : null };
+    if (hasPreferences) result.preferences = preferences;
+    return result;
   }
 
   function mergeEntries(current, incoming) {
@@ -164,6 +191,7 @@
   function validateKey(key, value) {
     if (key === ENTRIES_KEY) return validateEntries(value);
     if (key === SETTINGS_KEY) return validateSettings(value);
+    if (key === PREFERENCES_KEY) return validatePreferences(value);
     fail("Nepalaikomas duomenų raktas.");
   }
 
@@ -196,7 +224,8 @@
       exportedAt: new Date().toISOString(),
       rawStorage: {
         [ENTRIES_KEY]: rawGet(storage, ENTRIES_KEY),
-        [SETTINGS_KEY]: rawGet(storage, SETTINGS_KEY)
+        [SETTINGS_KEY]: rawGet(storage, SETTINGS_KEY),
+        [PREFERENCES_KEY]: rawGet(storage, PREFERENCES_KEY)
       }
     };
   }
@@ -282,9 +311,10 @@
     return commit(storage, { [key]: value }, checks);
   }
 
-  function writeImport(storage, entries, settings, expected) {
+  function writeImport(storage, entries, settings, expected, preferences) {
     const updates = { [ENTRIES_KEY]: entries };
     if (settings !== null && settings !== undefined) updates[SETTINGS_KEY] = settings;
+    if (preferences !== null && preferences !== undefined) updates[PREFERENCES_KEY] = preferences;
     return commit(storage, updates, expected);
   }
 
@@ -316,8 +346,8 @@
   }
 
   return {
-    ENTRIES_KEY, SETTINGS_KEY, PREVIOUS_KEY, BACKUP_PREFIX,
-    validateEntries, validateSettings, parseBackup, mergeEntries,
+    ENTRIES_KEY, SETTINGS_KEY, PREFERENCES_KEY, PREVIOUS_KEY, BACKUP_PREFIX,
+    validateEntries, validateSettings, validatePreferences, parseBackup, mergeEntries,
     read, write, writeImport, backupBeforeUpdate, readRecovery, toCsv
   };
 });
