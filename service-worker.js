@@ -1,10 +1,14 @@
-const CACHE_NAME = "alko-vienetai-v11";
+const CACHE_NAME = "alko-vienetai-v12";
 
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
+  "./data-safety.js",
+  "./stats-calendar.js",
+  "./stats-calendar.css",
+  "./ui-v12.css",
   "./manifest.webmanifest",
   "./offline.html",
   "./assets/app-icon-192.png",
@@ -31,7 +35,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(keys.map((key) => {
-        if (key !== CACHE_NAME) {
+        if (key.startsWith("alko-vienetai-") && key !== CACHE_NAME) {
           return caches.delete(key);
         }
         return undefined;
@@ -41,7 +45,7 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") {
+  if (event.request.method !== "GET" || new URL(event.request.url).origin !== self.location.origin || !event.request.url.startsWith(self.registration.scope)) {
     return;
   }
 
@@ -59,7 +63,7 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => caches.match("./offline.html"))
+        .catch(() => event.request.mode === "navigate" ? caches.match("./offline.html") : Response.error())
     })
   );
 });

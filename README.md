@@ -5,8 +5,10 @@ Alko Vienetai yra paprasta PWA programėlė alkoholio vienetams skaičiuoti ir v
 ## Funkcijos
 
 - Gėrimo kiekio, stiprumo ir alkoholio vienetų skaičiavimas.
-- Dienos ir paskutinių 7 dienų suvestinė.
-- Gėrimų istorija su pavienių įrašų trynimu.
+- Dienos, kalendorinės savaitės, mėnesio ir metų suvestinė.
+- Istorijos redagavimas, filtravimas, trynimo atšaukimas, mėgstami gėrimai ir kelių porcijų įvedimas.
+- Savaitės, mėnesio ir metų grafikai, palyginimai ir kalendorius su patvirtintomis dienomis be alkoholio.
+- JSON kopija ir atkūrimas, CSV eksportas, versijos vietinė atsarginė kopija, tamsi tema.
 - Pasirenkamos dienos ir savaitės ribos.
 - PWA manifestas, service worker ir offline puslapis.
 
@@ -27,3 +29,9 @@ Alko Vienetai yra paprasta PWA programėlė alkoholio vienetams skaičiuoti ir v
 4. Po publikavimo atidaryk `https://ldk2026.github.io/alko-vienetai/`.
 
 Duomenys saugomi tik vartotojo naršyklės `localStorage`.
+
+## Saugus atnaujinimas
+
+Neišdiek senos programėlės, nevalyk jos duomenų ir nekeisk svetainės kilmės (origin) ar Android paketo tapatybės. PWA leidimas 1.2.0 nekeičia `alko.entries` ir `alko.settings` raktų, neperskaičiuoja senų įrašų. Prieš pirmą šios versijos keitimą sukuria vietinę kopiją. Nustatymų skiltyje galima išsaugoti JSON failą arba nukopijuoti visą tekstą; Android WebView gali nepalaikyti failų atsisiuntimo, todėl patikrink failą arba išsaugok tekstinę kopiją. Seną APK palik įdiegtą. Atskirame įrenginyje duomenys automatiškai nesinchronizuojami.
+
+Testai: `node tests/data-safety.test.js` ir `node tests/stats-calendar.test.js`.

@@ -15,22 +15,26 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="assets/app-icon-192.png">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="ui-v12.css">
+  <link rel="stylesheet" href="stats-calendar.css">
 </head>
 
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div>
-        <p class="eyebrow">PWA versija</p>
+        <p class="eyebrow">Asmeninis dienoraštis · v1.2</p>
         <h1>Alko Vienetai</h1>
       </div>
 
-      <button class="icon-button" id="shareButton" type="button" aria-label="Dalintis">
+      <button class="icon-button" id="shareButton" type="button" aria-label="Dalintis programėle">
         ↗
       </button>
     </header>
 
     <main>
+      <p class="storage-warning" id="storageWarning" role="alert" hidden></p>
+      <div id="toast" class="toast" role="status" hidden></div>
       <section class="hero-panel" aria-labelledby="todayTitle">
         <div class="hero-summary">
           <div class="hero-stat-card">
@@ -99,7 +103,9 @@
             </div>
           </div>
 
+          <div id="quickAdd" class="quick-add" aria-label="Greitieji įrašai"></div>
           <div class="drink-grid" id="drinkGrid" aria-label="Gėrimų pasirinkimas"></div>
+          <button type="button" class="secondary-button" id="confirmDryDay">Pažymėti dieną be alkoholio</button>
 
           <dialog class="drink-dialog" id="drinkDialog" aria-labelledby="selectedDrinkName">
             <section class="drink-detail-panel" id="drinkDetailPanel" aria-live="polite">
@@ -111,7 +117,7 @@
                 <h2 id="selectedDrinkName">Alus</h2>
               </div>
                 </div>
-                <button class="dialog-close" id="closeDrinkDialog" type="button" aria-label="Uzdaryti">x</button>
+                <button class="dialog-close" id="closeDrinkDialog" type="button" aria-label="Uždaryti">×</button>
               </div>
 
             <div class="option-group">
@@ -142,12 +148,14 @@
               </label>
             </div>
 
+            <label class="quantity-field">Porcijų skaičius <input type="number" id="quantityInput" min="1" max="99" step="1" value="1" inputmode="numeric" required></label>
+            <button type="button" class="secondary-button favorite-button" id="favoriteButton">☆ Pridėti prie mėgstamų</button>
             <div class="calculation-preview" aria-live="polite">
               <span id="previewText">Pasirink gėrimą</span>
               <strong id="previewUnits">0.0 vnt.</strong>
             </div>
 
-            <button type="submit" class="primary-button">Pridėti įrašą</button>
+            <button type="submit" id="submitDrink" class="primary-button">Pridėti įrašą</button>
             </section>
           </dialog>
         </form>
@@ -190,15 +198,17 @@
           </div>
         </div>
 
+        <div id="statsExtra"></div>
         <div class="breakdown" id="drinkBreakdown"></div>
+        <div id="calendarExtra"></div>
       </section>
 
       <section class="screen" id="historyScreen" hidden>
         <div class="section-header">
           <h2>Istorija</h2>
-          <button class="secondary-button" id="clearHistoryButton" type="button">Išvalyti</button>
+          
         </div>
-        <div id="historyList"></div>
+        <div class="history-controls"><label>Data <input id="historyDate" type="date"></label><label>Gėrimo rūšis <select id="historyDrink"><option value="">Visos</option></select></label><button type="button" id="resetHistoryFilter" class="secondary-button">Rodyti visus</button></div><div id="historyList"></div>
       </section>
 
       <section class="screen" id="settingsScreen" hidden>
@@ -224,12 +234,16 @@
           </label>
 
           <button type="button" id="saveSettingsButton" class="primary-button">Išsaugoti</button>
-          <p class="muted small">Ribos naudojamos tik tavo įrašų palyginimui šiame įrenginyje.</p>
+          <p class="muted small">Ribos yra tavo asmeniniai tikslai, o ne medicininė saugaus vartojimo garantija. 1 SAV = 10 g gryno alkoholio.</p>
+          <label>Išvaizda <select id="themeSelect"><option value="light">Šviesi</option><option value="dark">Tamsi</option><option value="system">Pagal įrenginį</option></select></label>
 
-          <div class="data-tools">
+          <div class="data-tools backup-panel">
             <h2>Duomenys</h2>
+            <p class="muted small" id="backupInfo"></p>
             <div class="data-actions">
-              <button type="button" id="exportDataButton" class="secondary-button">Eksportuoti</button>
+              <button type="button" id="exportDataButton" class="secondary-button">Atsarginė kopija (JSON)</button>
+              <button type="button" id="csvExportButton" class="secondary-button">Excel (CSV)</button>
+              <button type="button" id="recoveryExportButton" class="secondary-button">Kopija prieš atnaujinimą</button>
               <label class="secondary-button file-button">
                 Importuoti
                 <input type="file" id="importDataInput" accept="application/json,.json">
@@ -237,9 +251,11 @@
             </div>
             <details class="backup-details">
               <summary>Tekstinė kopija</summary>
+              <p class="muted small">Jei failas neatsisiunčia, nukopijuok visą tekstą į privačią pastabą.</p>
               <label>
                 Eksportas
                 <textarea id="backupText" readonly rows="4"></textarea>
+                <button type="button" id="copyBackupButton" class="secondary-button">Kopijuoti visą kopiją</button>
               </label>
               <label>
                 Importas
@@ -248,6 +264,7 @@
               <button type="button" id="importTextButton" class="secondary-button">Importuoti tekstą</button>
             </details>
             <p id="dataStatus" class="muted small" aria-live="polite"></p>
+            <details class="danger-zone"><summary>Istorijos šalinimas</summary><p class="muted small">Visi įrašai bus pašalinti tik šiame įrenginyje. Prieš tai pasidaryk atsarginę kopiją.</p><button class="secondary-button" id="clearHistoryButton" type="button">Išvalyti visą istoriją</button></details>
           </div>
         </div>
       </section>
@@ -262,6 +279,8 @@
     </button>
   </template>
 
+  <script src="data-safety.js" defer></script>
+  <script src="stats-calendar.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

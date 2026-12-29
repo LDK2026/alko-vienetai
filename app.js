@@ -3,6 +3,10 @@ const ETHANOL_DENSITY = 0.789;
 const STORAGE_KEY = "alko.entries";
 const SETTINGS_KEY = "alko.settings";
 const EXPORT_VERSION = 1;
+const APP_VERSION = "1.2.0";
+const PREF_KEY = "alko.preferences.v12";
+let storageBlocked = false;
+let storageProblem = "";
 
 const DEFAULT_SETTINGS = {
   daily: 2,
@@ -167,12 +171,36 @@ const drinks = [
 
 let selectedDrink = drinks[0];
 let autoDate = true;
+const loadedValues = new Map();
 let entries = readJson(STORAGE_KEY, []);
 let settings = { ...DEFAULT_SETTINGS, ...readJson(SETTINGS_KEY, {}) };
+let prefs = { theme: "light", favorites: [], dryDays: [], ...readJson(PREF_KEY, {}) };
+if (!Array.isArray(entries)) { storageBlocked = true; storageProblem = "Istorijos formatas neatpažintas. Duomenys nekeičiami."; entries = []; }
+if (!Array.isArray(prefs.favorites)) prefs.favorites = [];
+if (!Array.isArray(prefs.dryDays)) prefs.dryDays = [];
+let editingId = null;
+let toastTimer;
+let historyLimit = 60;
+let lastDeleted = null;
 let statsPeriodType = "week";
 let statsAnchorDate = new Date();
 
 const els = {
+  storageWarning: document.querySelector("#storageWarning"),
+  toast: document.querySelector("#toast"),
+  quantity: document.querySelector("#quantityInput"),
+  favorite: document.querySelector("#favoriteButton"),
+  quickAdd: document.querySelector("#quickAdd"),
+  submitDrink: document.querySelector("#submitDrink"),
+  dryDay: document.querySelector("#confirmDryDay"),
+  historyDate: document.querySelector("#historyDate"),
+  historyDrink: document.querySelector("#historyDrink"),
+  historyReset: document.querySelector("#resetHistoryFilter"),
+  theme: document.querySelector("#themeSelect"),
+  csv: document.querySelector("#csvExportButton"),
+  recovery: document.querySelector("#recoveryExportButton"),
+  copyBackup: document.querySelector("#copyBackupButton"),
+  backupInfo: document.querySelector("#backupInfo"),
   date: document.querySelector("#dateInput"),
   prevDate: document.querySelector("#prevDateButton"),
   nextDate: document.querySelector("#nextDateButton"),
@@ -229,7 +257,18 @@ const els = {
 init();
 
 function init() {
+  try {
+    if (!storageBlocked) AlkoData.backupBeforeUpdate(localStorage, APP_VERSION);
+  } catch (error) {
+    blockStorage("Nepavyko sukurti vietinės kopijos prieš atnaujinimą: " + error.message);
+  }
+  if (storageProblem) blockStorage(storageProblem);
   els.date.value = todayIso();
+  els.theme.value = ["light","dark","system"].includes(prefs.theme) ? prefs.theme : "light";
+  applyTheme();
+  drinks.forEach(drink => {
+    const option = document.createElement("option"); option.value = drink.id; option.textContent = drink.name; els.historyDrink.appendChild(option);
+  });
   els.dailyLimit.value = settings.daily;
   els.weeklyLimit.value = settings.weekly;
   els.monthlyLimit.value = settings.monthly;
@@ -243,12 +282,28 @@ function init() {
   scheduleDateSync();
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./service-worker.js").catch(() => {});
+    navigator.serviceWorker.register("./service-worker.js", {updateViaCache:"none"}).catch(() => {});
   }
 }
 
 function bindEvents() {
   els.form.addEventListener("submit", addEntry);
+  els.quantity.addEventListener("input", updatePreview);
+  els.favorite.addEventListener("click", toggleFavorite);
+  els.dryDay.addEventListener("click", () => toggleDryDay(els.date.value, !prefs.dryDays.includes(els.date.value)));
+  [els.historyDate, els.historyDrink].forEach(el => el.addEventListener("change", () => { historyLimit=60; renderHistory(); }));
+  els.historyReset.addEventListener("click", () => { els.historyDate.value=""; els.historyDrink.value=""; historyLimit=60; renderHistory(); });
+  els.theme.addEventListener("change", () => { if (savePrefs({...prefs, theme:els.theme.value})) applyTheme(); else els.theme.value=prefs.theme; });
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", applyTheme);
+  els.csv.addEventListener("click", () => exportCsv());
+  els.recovery.addEventListener("click", exportRecovery);
+  els.copyBackup.addEventListener("click", copyBackup);
+  window.addEventListener("storage", (event) => {
+    if (event.key === STORAGE_KEY || event.key === SETTINGS_KEY || event.key === PREF_KEY) {
+      // Do not write a stale in-memory copy from a second open tab.
+      location.reload();
+    }
+  });
   els.amount.addEventListener("input", () => {
     markManualOption(els.portionOptions);
     updatePreview();
@@ -262,11 +317,13 @@ function bindEvents() {
   });
   els.date.addEventListener("change", () => {
     autoDate = els.date.value === todayIso();
+    renderQuickAdd();
   });
   els.prevDate.addEventListener("click", () => shiftDate(-1));
   els.nextDate.addEventListener("click", () => shiftDate(1));
   els.todayDate.addEventListener("click", setToday);
   els.closeDrinkDialog.addEventListener("click", closeDrinkDialog);
+  els.drinkDialog.addEventListener("close", resetEditing);
   els.drinkDialog.addEventListener("click", (event) => {
     if (event.target === els.drinkDialog) {
       closeDrinkDialog();
@@ -321,12 +378,14 @@ function renderDrinks() {
 }
 
 function selectDrink(drinkId, shouldOpenDialog = false) {
+  if (shouldOpenDialog) resetEditing();
   selectedDrink = drinks.find((drink) => drink.id === drinkId) || drinks[0];
   const portion = selectedDrink.portions[0];
   const strength = selectedDrink.strengths[0];
 
   els.amount.value = portion.amount;
   els.abv.value = strength.abv;
+  els.quantity.value = 1;
   els.selectedDrinkImage.src = selectedDrink.image;
   els.selectedDrinkName.textContent = selectedDrink.name;
 
@@ -386,6 +445,7 @@ function closeDrinkDialog() {
   }
 
   els.drinkDialog.removeAttribute("open");
+  resetEditing();
 }
 
 function renderOptionButtons(container, options, type, activeValue) {
@@ -427,29 +487,23 @@ function markManualOption(container) {
 
 function addEntry(event) {
   event.preventDefault();
-
-  const amount = Number(els.amount.value);
-  const abv = Number(els.abv.value);
-
-  if (!amount || amount <= 0 || abv < 0 || abv > 96) {
-    return;
+  if (storageBlocked) return showToast("Įrašų keitimas laikinai sustabdytas.");
+  const portion = Number(els.amount.value), quantity = Number(els.quantity.value), abv = Number(els.abv.value), date = els.date.value;
+  if (!validDate(date) || !Number.isFinite(portion) || portion <= 0 || !Number.isInteger(quantity) || quantity < 1 || quantity > 99 || !Number.isFinite(abv) || abv < 0 || abv > 96) {
+    return showToast("Patikrink datą, porcijų skaičių, kiekį ir stiprumą.");
   }
-
-  const grams = calculateGrams(amount, abv);
-  entries.unshift({
-    id: getId(),
-    date: els.date.value,
-    drinkId: selectedDrink.id,
-    drink: selectedDrink.name,
-    amount,
-    abv,
-    grams,
-    units: grams / GRAMS_PER_UNIT
-  });
-
-  persistEntries();
-  refresh();
-  closeDrinkDialog();
+  const amount = portion * quantity, grams = calculateGrams(amount, abv);
+  const old = editingId ? entries.find(e => String(e.id) === String(editingId)) : null;
+  if (editingId && !old) return showToast("Įrašo nebėra. Atnaujink istoriją.");
+  const record = { ...(old || {}), id: old?.id ?? getId(), date, drinkId: selectedDrink.id, drink: selectedDrink.name, amount, abv, grams, units: grams/GRAMS_PER_UNIT };
+  const wasEdit = Boolean(old);
+  const next = old ? entries.map(e => e.id === old.id ? record : e) : [record, ...entries];
+  if (!saveEntries(next)) return;
+  if (grams > 0 && prefs.dryDays.includes(date)) {
+    savePrefs({...prefs,dryDays:prefs.dryDays.filter(d=>d!==date)});
+  }
+  closeDrinkDialog(); resetEditing(); refresh();
+  showToast(wasEdit ? "Įrašas atnaujintas." : "Įrašas išsaugotas.");
 }
 
 function refresh() {
@@ -482,6 +536,12 @@ function refresh() {
   renderRisk({ today: todayUnits, week: weekUnits, month: monthUnits, year: yearUnits });
   renderBreakdown(statsEntries, STATS_EMPTY_TEXT[statsPeriodType]);
   renderHistory();
+  renderQuickAdd();
+  els.backupInfo.textContent = entries.length + " įrašų šiame įrenginyje. Duomenys nesiunčiami į serverį.";
+  if (window.AlkoStats) AlkoStats.render({ entries, dryDays: prefs.dryDays, statsPeriodType, statsRange, settings,
+    onSelectDate(date) { els.date.value = date; autoDate = date === todayIso(); activateTab("log"); renderQuickAdd(); },
+    onToggleDryDay: toggleDryDay
+  });
 }
 
 function renderRisk(periodUnits) {
@@ -528,11 +588,11 @@ function renderBreakdown(sourceEntries, emptyText = "Šiuo laikotarpiu įrašų 
   }
 
   const totals = sourceEntries.reduce((acc, entry) => {
-    acc[entry.drink] = (acc[entry.drink] || 0) + entry.units;
+    acc.set(entry.drink,(acc.get(entry.drink)||0)+Number(entry.units||0));
     return acc;
-  }, {});
+  }, new Map());
 
-  els.drinkBreakdown.innerHTML = Object.entries(totals)
+  els.drinkBreakdown.innerHTML = Array.from(totals.entries())
     .sort((a, b) => b[1] - a[1])
     .map(([drink, units]) => `
       <div class="breakdown-row">
@@ -544,31 +604,37 @@ function renderBreakdown(sourceEntries, emptyText = "Šiuo laikotarpiu įrašų 
 }
 
 function renderHistory() {
-  if (!entries.length) {
-    els.historyList.innerHTML = '<div class="empty-state">Istorija tuščia.</div>';
-    return;
-  }
-
-  els.historyList.innerHTML = entries
-    .map((entry) => `
-      <div class="history-item">
-        <div>
-          <strong>${escapeHtml(entry.drink)} · ${Number(entry.units || 0).toFixed(1)} vnt.</strong>
-          <span>${entry.date} · ${entry.amount || "?"} ml · ${entry.abv || "?"}%</span>
-        </div>
-        <button class="secondary-button" type="button" data-delete="${entry.id}">Trinti</button>
-      </div>
-    `)
-    .join("");
-
-  els.historyList.querySelectorAll("[data-delete]").forEach((button) => {
-    button.addEventListener("click", () => deleteEntry(button.dataset.delete));
+  const filtered = entries.filter(e => (!els.historyDate.value || e.date===els.historyDate.value) && (!els.historyDrink.value || entryDrinkId(e)===els.historyDrink.value))
+    .sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  els.historyList.replaceChildren();
+  if (!filtered.length) { els.historyList.innerHTML='<div class="empty-state">Pagal šį filtrą įrašų nėra.</div>'; return; }
+  let day = null, group;
+  filtered.slice(0, historyLimit).forEach(entry => {
+    if (day!==entry.date) {
+      day=entry.date; group=document.createElement("section"); group.className="day-group";
+      const heading=document.createElement("h3"); heading.className="history-date";
+      heading.textContent=day+" · "+sum(filtered.filter(e=>e.date===day),"units").toFixed(1)+" vnt.";
+      group.append(heading); els.historyList.append(group);
+    }
+    const row=document.createElement("div"); row.className="history-item";
+    const text=document.createElement("div"), title=document.createElement("strong"), subtitle=document.createElement("span");
+    title.textContent=String(entry.drink)+" · "+Number(entry.units||0).toFixed(1)+" vnt.";
+    subtitle.textContent=String(entry.amount??"?")+" ml · "+String(entry.abv??"?")+"%";
+    text.append(title,subtitle);
+    const actions=document.createElement("div"); actions.className="history-actions";
+    const edit=document.createElement("button"); edit.type="button"; edit.className="secondary-button"; edit.textContent="Keisti"; edit.addEventListener("click",()=>editEntry(entry));
+    const del=document.createElement("button"); del.type="button"; del.className="secondary-button"; del.textContent="Trinti"; del.addEventListener("click",()=>deleteEntry(entry.id));
+    actions.append(edit,del); row.append(text,actions); group.append(row);
   });
+  if (filtered.length>historyLimit) {
+    const more=document.createElement("button"); more.type="button"; more.className="secondary-button"; more.textContent="Rodyti daugiau ("+filtered.length+" įrašų)"; more.addEventListener("click",()=>{historyLimit+=60;renderHistory();}); els.historyList.append(more);
+  }
 }
 
 function activateTab(tabName) {
   els.tabs.forEach((tab) => {
     tab.classList.toggle("active", tab.dataset.tab === tabName);
+    if (tab.dataset.tab === tabName) tab.setAttribute("aria-current","page"); else tab.removeAttribute("aria-current");
   });
 
   els.screens.forEach((screen) => {
@@ -593,8 +659,10 @@ function shiftStatsPeriod(direction) {
   if (statsPeriodType === "week") {
     date.setDate(date.getDate() + direction * 7);
   } else if (statsPeriodType === "month") {
+    date.setDate(1);
     date.setMonth(date.getMonth() + direction);
   } else {
+    date.setDate(1);
     date.setFullYear(date.getFullYear() + direction);
   }
 
@@ -655,77 +723,76 @@ function filterEntriesByRange(range) {
 }
 
 function updatePreview() {
-  const amount = Number(els.amount.value) || 0;
-  const abv = Number(els.abv.value) || 0;
-  const grams = calculateGrams(amount, abv);
-  const units = grams / GRAMS_PER_UNIT;
-
-  els.previewText.textContent = `${amount} ml / ${abv}%`;
-  els.previewUnits.textContent = `${units.toFixed(1)} vnt.`;
+  const amount = Number(els.amount.value) || 0, quantity = Number(els.quantity.value) || 1, abv=Number(els.abv.value)||0;
+  const total=amount*quantity, units=calculateGrams(total,abv)/GRAMS_PER_UNIT;
+  els.previewText.textContent = quantity>1 ? quantity+" × "+amount+" ml / "+abv+"%" : amount+" ml / "+abv+"%";
+  els.previewUnits.textContent = units.toFixed(1)+" vnt.";
+  updateFavoriteLabel();
 }
 
 function saveSettings() {
-  settings = {
-    daily: Number(els.dailyLimit.value) || DEFAULT_SETTINGS.daily,
-    weekly: Number(els.weeklyLimit.value) || DEFAULT_SETTINGS.weekly,
-    monthly: Number(els.monthlyLimit.value) || DEFAULT_SETTINGS.monthly,
-    yearly: Number(els.yearlyLimit.value) || DEFAULT_SETTINGS.yearly
-  };
-
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-  refresh();
+  const values = { daily: Number(els.dailyLimit.value), weekly: Number(els.weeklyLimit.value), monthly: Number(els.monthlyLimit.value), yearly: Number(els.yearlyLimit.value) };
+  if (Object.values(values).some(v=>!Number.isFinite(v)||v<=0)) return showToast("Ribos turi būti teigiami skaičiai.");
+  if (!writeValue(SETTINGS_KEY,{...settings,...values})) return;
+  settings={...settings,...values}; refresh(); showToast("Ribos išsaugotos.");
 }
 
-async function exportData() {
-  const exportedAt = new Date().toISOString();
+function backupText() {
   const payload = {
-    app: "Alko Vienetai",
-    version: EXPORT_VERSION,
-    exportedAt,
-    entries,
-    settings,
-    storage: {
-      [STORAGE_KEY]: entries,
-      [SETTINGS_KEY]: settings
-    }
+    app:"Alko Vienetai", version:EXPORT_VERSION, exportedAt:new Date().toISOString(),
+    entries, settings, preferences:prefs, storage:{[STORAGE_KEY]:entries,[SETTINGS_KEY]:settings}
   };
-  const filename = `alko-vienetai-${todayIso()}.json`;
-  const text = JSON.stringify(payload, null, 2);
-  const blob = new Blob([text], { type: "application/json" });
-  const file = typeof File !== "undefined" ? new File([blob], filename, { type: "application/json" }) : null;
-  els.backupText.value = text;
-
-  try {
-    await navigator.clipboard?.writeText(text);
-  } catch {
-    // Clipboard is a convenience fallback only.
+  if (storageBlocked) {
+    // When parsing fails, offer raw data for recovery instead of an empty replacement.
+    const raw = {};
+    for (const key of [STORAGE_KEY,SETTINGS_KEY,PREF_KEY]) { try { raw[key]=localStorage.getItem(key); } catch {} }
+    payload.recoveryRaw=raw;
   }
-
-  try {
-    if (file && navigator.canShare?.({ files: [file] })) {
-      await navigator.share({
-        files: [file],
-        title: "Alko Vienetai",
-        text: "Alko Vienetai duomenų kopija"
-      });
-      showDataStatus(`Eksportuota ${entries.length} įrašų.`);
-      return;
-    }
-  } catch (error) {
-    if (error?.name === "AbortError") {
-      return;
-    }
+  const value=JSON.stringify(payload,null,2); els.backupText.value=value; return value;
+}
+async function downloadText(value, filename, mime) {
+  const blob=new Blob([value],{type:mime});
+  if(typeof window.showSaveFilePicker==="function"){try{const ext=filename.endsWith(".json")?".json":".csv"; const handle=await window.showSaveFilePicker({suggestedName:filename,types:[{description:ext===".json"?"JSON kopija":"CSV lentelė",accept:{[ext===".json"?"application/json":"text/csv"]:[ext]}}]});const writer=await handle.createWritable();await writer.write(blob);await writer.close();return "saved";}catch(error){if(error?.name==="AbortError")return "cancel";}}
+  const file=typeof File!=="undefined"?new File([blob],filename,{type:mime}):null;
+  if (file && navigator.canShare?.({files:[file]})) {
+    try { await navigator.share({files:[file],title:"Alko Vienetai"}); return "share"; }
+    catch(error) { if(error?.name==="AbortError")return "cancel"; }
   }
-
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showDataStatus(`Eksportuota ${entries.length} įrašų.`);
+  const url=URL.createObjectURL(blob), link=document.createElement("a");
+  link.href=url; link.download=filename; document.body.append(link); link.click(); link.remove(); setTimeout(()=>URL.revokeObjectURL(url),2000);
+  return "attempt";
+}
+async function exportData() {
+  const value=backupText();
+  els.backupText.closest("details").open=true;
+  const result=await downloadText(value,"alko-vienetai-"+todayIso()+".json","application/json");
+  if(result==="saved")showDataStatus("Failas su "+entries.length+" įrašų išsaugotas.");
+  else if(result==="share")showDataStatus("Kopija su "+entries.length+" įrašų perduota dalijimosi langui. Patikrink, ar išsaugojai.");
+  else if(result==="cancel")showDataStatus("Kopija paruošta. Failo išsaugojimas atšauktas.");
+  else showDataStatus("Paruošta "+entries.length+" įrašų. Patikrink aplanką Atsisiuntimai; jei failo nėra, naudok „Kopijuoti visą kopiją“.");
+}
+async function copyBackup(event) {
+  event?.preventDefault();
+  const value=els.backupText.value||backupText(); els.backupText.closest("details").open=true;
+  try { await navigator.clipboard.writeText(value); showDataStatus("Visa kopija nukopijuota. Įklijuok ją į privačią pastabą."); }
+  catch {
+    els.backupText.focus(); els.backupText.select(); els.backupText.setSelectionRange(0,value.length);
+    let ok=false; try { ok=document.execCommand("copy"); } catch {}
+    showDataStatus(ok?"Visa kopija nukopijuota.":"Pažymėtas visas tekstas. Paspausk „Kopijuoti“.");
+  }
+}
+async function exportRecovery() {
+  try {
+    const snapshot=AlkoData.readRecovery(localStorage,AlkoData.BACKUP_PREFIX+APP_VERSION);
+    if(!snapshot)return showDataStatus("Šiame įrenginyje prieš atnaujinimą įrašų nebuvo arba kopija dar nesukurta.");
+    const value=JSON.stringify(snapshot,null,2);els.backupText.value=value;els.backupText.closest("details").open=true;
+    const result=await downloadText(value,"alko-vienetai-pries-"+APP_VERSION+".json","application/json");
+    showDataStatus(result==="saved"?"Atnaujinimo kopija išsaugota.":"Atnaujinimo kopija paruošta. Gali nukopijuoti visą tekstą arba patikrinti atsisiuntimus.");
+  }catch(error){showDataStatus("Nepavyko gauti vietinės kopijos: "+error.message);}
+}
+async function exportCsv() {
+  const result=await downloadText(AlkoData.toCsv(entries),"alko-vienetai-"+todayIso()+".csv","text/csv;charset=utf-8");
+  showDataStatus(result==="saved"?"CSV failas išsaugotas.":result==="share"?"CSV perduotas dalijimosi langui.":result==="cancel"?"Eksportas atšauktas.":"CSV paruoštas. Patikrink Atsisiuntimų aplanką.");
 }
 
 async function importData(event) {
@@ -761,125 +828,27 @@ async function importTextData() {
 }
 
 async function importPayload(payload) {
-  const importedEntries = getImportEntries(payload);
-  const importedSettings = getImportSettings(payload);
-
-  if (!importedEntries.length && !importedSettings) {
-    throw new Error("Faile nerasta Alko Vienetai duomenų.");
+  if (storageBlocked) throw Error("Duomenų įrašymas sustabdytas, kad neprarastum istorijos.");
+  const imported=AlkoData.parseBackup(payload);
+  const next=AlkoData.mergeEntries(entries,imported.entries);
+  if (!confirm("Kopijoje "+imported.entries.length+" įrašų. Bus pridėta "+(next.length-entries.length)+" naujų įrašų. Tęsti?")) return;
+  const importedSettings=imported.settings;
+  const nextSettings=importedSettings ? {...settings,...importedSettings} : settings;
+  const before=entries.length;
+  let nextPrefs;
+  if(imported.preferences) {
+    const p=imported.preferences;
+    if((p.favorites!==undefined&&(!Array.isArray(p.favorites)||p.favorites.some(item=>!item||!drinks.some(d=>d.id===item.drinkId)||!Number.isFinite(item.amount)||item.amount<=0||!Number.isFinite(item.abv)||item.abv<0||item.abv>96)))||(p.dryDays!==undefined&&(!Array.isArray(p.dryDays)||p.dryDays.some(d=>!validDate(d))))||(p.theme!==undefined&&!["light","dark","system"].includes(p.theme))) throw Error("Kopijos papildomi nustatymai netinkami. Nieko nepakeista.");
+    nextPrefs={...prefs,...p,favorites:[...prefs.favorites,...(p.favorites||[])].filter((v,i,a)=>a.findIndex(x=>favoriteKey(x)===favoriteKey(v))===i),dryDays:[...new Set([...prefs.dryDays,...(p.dryDays||[])])]};
+    if(nextPrefs.favorites.length>12)throw Error("Sujungtoje kopijoje per daug mėgstamų gėrimų. Nieko nepakeista.");
   }
-
-  if (!confirm(`Importuoti ${importedEntries.length} įrašų? Esami įrašai bus išsaugoti ir sujungti.`)) {
-    return;
-  }
-
-  const beforeCount = entries.length;
-  entries = mergeEntries(entries, importedEntries);
-  persistEntries();
-
-  if (importedSettings) {
-    settings = normalizeSettings(importedSettings);
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    updateSettingsInputs();
-  }
-
-  refresh();
-  showDataStatus(`Importuota ${entries.length - beforeCount} naujų įrašų.`);
-}
-
-function getImportEntries(payload) {
-  const rawEntries = Array.isArray(payload?.entries)
-    ? payload.entries
-    : Array.isArray(payload?.storage?.[STORAGE_KEY])
-      ? payload.storage[STORAGE_KEY]
-      : [];
-
-  return rawEntries.map(normalizeEntry).filter(Boolean);
-}
-
-function getImportSettings(payload) {
-  const rawSettings = payload?.settings || payload?.storage?.[SETTINGS_KEY];
-  return rawSettings && typeof rawSettings === "object" ? rawSettings : null;
-}
-
-function normalizeEntry(entry) {
-  if (!entry || typeof entry !== "object") {
-    return null;
-  }
-
-  const date = String(entry.date || "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    return null;
-  }
-
-  const amount = Math.max(0, Number(entry.amount) || 0);
-  const abv = Math.min(96, Math.max(0, Number(entry.abv) || 0));
-  const rawGrams = Number(entry.grams);
-  const grams = Number.isFinite(rawGrams) && rawGrams >= 0 ? rawGrams : calculateGrams(amount, abv);
-  const rawUnits = Number(entry.units);
-  const units = Number.isFinite(rawUnits) && rawUnits >= 0 ? rawUnits : grams / GRAMS_PER_UNIT;
-
-  if (!Number.isFinite(units) || units < 0) {
-    return null;
-  }
-
-  return {
-    id: entry.id ? String(entry.id) : getId(),
-    date,
-    drinkId: String(entry.drinkId || "other"),
-    drink: String(entry.drink || "Kita"),
-    amount,
-    abv,
-    grams,
-    units
-  };
-}
-
-function mergeEntries(currentEntries, importedEntries) {
-  const seen = new Set();
-  currentEntries.forEach((entry) => {
-    seen.add(`id:${entry.id}`);
-    seen.add(entryContentKey(entry));
-  });
-
-  const merged = [...currentEntries];
-  importedEntries.forEach((entry) => {
-    const idKey = `id:${entry.id}`;
-    const contentKey = entryContentKey(entry);
-    if (seen.has(idKey) || seen.has(contentKey)) {
-      return;
-    }
-
-    merged.push(entry);
-    seen.add(idKey);
-    seen.add(contentKey);
-  });
-
-  return merged.sort((a, b) => String(b.date).localeCompare(String(a.date)));
-}
-
-function entryContentKey(entry) {
-  return [
-    "entry",
-    entry.date,
-    entry.drinkId,
-    Number(entry.amount || 0).toFixed(2),
-    Number(entry.abv || 0).toFixed(2),
-    Number(entry.units || 0).toFixed(4)
-  ].join("|");
-}
-
-function normalizeSettings(rawSettings) {
-  return {
-    daily: positiveNumber(rawSettings.daily, settings.daily || DEFAULT_SETTINGS.daily),
-    weekly: positiveNumber(rawSettings.weekly, settings.weekly || DEFAULT_SETTINGS.weekly),
-    monthly: positiveNumber(rawSettings.monthly, settings.monthly || DEFAULT_SETTINGS.monthly),
-    yearly: positiveNumber(rawSettings.yearly, settings.yearly || DEFAULT_SETTINGS.yearly)
-  };
-}
-
-function positiveNumber(value, fallback) {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? number : fallback;
+  try {
+    AlkoData.writeImport(localStorage,next,nextSettings,{[STORAGE_KEY]:loadedValues.get(STORAGE_KEY)??null,[SETTINGS_KEY]:loadedValues.get(SETTINGS_KEY)??null,[PREF_KEY]:loadedValues.get(PREF_KEY)??null},nextPrefs);
+    loadedValues.set(STORAGE_KEY,next); loadedValues.set(SETTINGS_KEY,nextSettings);
+    if(nextPrefs){prefs=nextPrefs;loadedValues.set(PREF_KEY,nextPrefs);els.theme.value=prefs.theme;applyTheme();}
+  } catch(error) { blockStorage("Importas sustabdytas: "+error.message); throw error; }
+  entries=next; settings=nextSettings; updateSettingsInputs();
+  refresh(); showDataStatus("Importuota "+(entries.length-before)+" naujų įrašų. Istorijoje "+entries.length+".");
 }
 
 function updateSettingsInputs() {
@@ -894,19 +863,13 @@ function showDataStatus(message) {
 }
 
 function clearHistory() {
-  if (!entries.length || !confirm("Išvalyti visą istoriją šiame įrenginyje?")) {
-    return;
-  }
-
-  entries = [];
-  persistEntries();
-  refresh();
+  if(storageBlocked || !entries.length || !confirm("Išvalyti visus "+entries.length+" įrašų šiame įrenginyje?") || !confirm("Ar tikrai? Prieš šalinant rekomenduojama išsaugoti JSON kopiją.")) return;
+  if(saveEntries([])){ refresh(); showToast("Istorija išvalyta. Ankstesnė kopija saugoma vietoje."); }
 }
-
 function deleteEntry(id) {
-  entries = entries.filter((entry) => String(entry.id) !== String(id));
-  persistEntries();
-  refresh();
+  const removed=entries.find(e=>String(e.id)===String(id));
+  if(!removed || !saveEntries(entries.filter(e=>String(e.id)!==String(id))))return;
+  lastDeleted=removed; refresh(); showToast("Įrašas pašalintas.",()=>{ if(lastDeleted && saveEntries([lastDeleted,...entries])){ lastDeleted=null; refresh(); showToast("Įrašas atkurtas."); } });
 }
 
 function shiftDate(days) {
@@ -914,11 +877,13 @@ function shiftDate(days) {
   date.setDate(date.getDate() + days);
   els.date.value = dateToIso(date);
   autoDate = els.date.value === todayIso();
+  renderQuickAdd();
 }
 
 function setToday() {
   els.date.value = todayIso();
   autoDate = true;
+  renderQuickAdd();
 }
 
 function scheduleDateSync() {
@@ -931,30 +896,75 @@ function scheduleDateSync() {
 }
 
 async function share() {
-  const text = `Alko Vienetai: ${entries.length} įrašų, šiandien ${els.todayUnits.textContent} vnt.`;
-
-  if (navigator.share) {
-    await navigator.share({ title: "Alko Vienetai", text });
-    return;
-  }
-
-  await navigator.clipboard?.writeText(text);
+  const text="Alko Vienetai – asmeninis alkoholio vienetų dienoraštis.";
+  const url=location.origin+location.pathname;
+  try { if(navigator.share){await navigator.share({title:"Alko Vienetai",text,url});return;} await navigator.clipboard.writeText(url); showToast("Programėlės nuoroda nukopijuota."); }
+  catch(error) { if(error?.name!=="AbortError") showToast("Nuorodos nukopijuoti nepavyko."); }
 }
 
 function calculateGrams(amount, abv) {
   return amount * (abv / 100) * ETHANOL_DENSITY;
 }
 
-function persistEntries() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+function blockStorage(message) { storageBlocked=true; storageProblem=message; if(typeof els!=="undefined"&&els.storageWarning){ els.storageWarning.hidden=false; els.storageWarning.textContent=message+" Nevalyk programėlės duomenų. Išsisaugok kopiją."; } }
+function writeValue(key,value) {
+  if(storageBlocked){showToast("Duomenų keitimas sustabdytas. Išsisaugok kopiją.");return false;}
+  try { AlkoData.write(localStorage,key,value,loadedValues.get(key)??null); loadedValues.set(key,value); return true; } catch(error){blockStorage("Nepavyko saugiai išsaugoti: "+error.message); return false;}
 }
-
-function readJson(key, fallback) {
-  try {
-    return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback));
-  } catch {
-    return fallback;
-  }
+function saveEntries(next){if(!writeValue(STORAGE_KEY,next))return false;entries=next;return true;}
+function readJson(key,fallback) {
+  try {const raw=localStorage.getItem(key);const value=AlkoData.read(localStorage,key,fallback);loadedValues.set(key,raw===null?null:JSON.parse(raw));return value;} catch(error){storageBlocked=true;storageProblem="Nepavyko perskaityti vietinių duomenų: "+error.message;return fallback;}
+}
+function savePrefs(next){if(!writeValue(PREF_KEY,next))return false;prefs=next;return true;}
+function applyTheme(){document.documentElement.dataset.theme=prefs.theme==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):prefs.theme;}
+function validDate(value) {
+  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  return dateToIso(isoToDate(value))===value;
+}
+function showToast(message,undo) {
+  clearTimeout(toastTimer); els.toast.replaceChildren(document.createTextNode(message)); els.toast.hidden=false;
+  if(undo){ const button=document.createElement("button"); button.type="button"; button.textContent="Atšaukti"; button.addEventListener("click",undo,{once:true}); els.toast.append(button); }
+  toastTimer=setTimeout(()=>{els.toast.hidden=true;},undo?12000:3500);
+}
+function resetEditing(){editingId=null;if(els.submitDrink)els.submitDrink.textContent="Pridėti įrašą";}
+function entryDrinkId(entry){return entry.drinkId||drinks.find(d=>d.name===entry.drink)?.id||"other";}
+function editEntry(entry) {
+  const known=drinks.find(d=>d.id===entryDrinkId(entry));
+  if(!known)return showToast("Ši gėrimo rūšis nebeatpažįstama.");
+  activateTab("log"); els.date.value=entry.date; autoDate=entry.date===todayIso();
+  selectDrink(known.id); editingId=entry.id; els.amount.value=entry.amount??""; els.abv.value=entry.abv??""; els.quantity.value=1;
+  els.submitDrink.textContent="Išsaugoti pakeitimus"; setActiveOption(els.portionOptions,entry.amount);setActiveOption(els.strengthOptions,entry.abv);
+  updatePreview();openDrinkDialog();
+}
+function favoriteKey(f){return [f.drinkId,Number(f.amount),Number(f.abv)].join("|");}
+function currentFavorite(){return {drinkId:selectedDrink.id,amount:Number(els.amount.value),abv:Number(els.abv.value)};}
+function updateFavoriteLabel(){els.favorite.textContent=prefs.favorites.some(f=>favoriteKey(f)===favoriteKey(currentFavorite()))?"★ Pašalinti iš mėgstamų":"☆ Pridėti prie mėgstamų";}
+function toggleFavorite() {
+  const current=currentFavorite();
+  if(!Number.isFinite(current.amount)||current.amount<=0||!Number.isFinite(current.abv)||current.abv<0||current.abv>96)return showToast("Pirmiausia įvesk kiekį ir stiprumą.");
+  const key=favoriteKey(current), exists=prefs.favorites.some(f=>favoriteKey(f)===key);
+  if(!exists&&prefs.favorites.length>=12)return showToast("Galima turėti iki 12 mėgstamų gėrimų.");
+  if(savePrefs({...prefs,favorites:exists?prefs.favorites.filter(f=>favoriteKey(f)!==key):[...prefs.favorites,current]})){updateFavoriteLabel();renderQuickAdd();}
+}
+function openPreset(preset) {
+  selectDrink(preset.drinkId,true); els.amount.value=preset.amount; els.abv.value=preset.abv; els.quantity.value=1; setActiveOption(els.portionOptions,preset.amount);setActiveOption(els.strengthOptions,preset.abv);updatePreview();
+}
+function renderQuickAdd() {
+  els.quickAdd.replaceChildren();
+  const presets=[];
+  const last=entries.find(e=>Number(e.amount)>0&&e.abv!==undefined&&drinks.some(d=>d.id===entryDrinkId(e)));if(last)presets.push({...last,drinkId:entryDrinkId(last),label:"Paskutinis"});
+  prefs.favorites.forEach(f=>presets.push({...f,label:"★"}));
+  if(presets.length){const heading=document.createElement("h3");heading.textContent="Greitai pridėti";els.quickAdd.append(heading);}
+  presets.forEach(p=>{const drink=drinks.find(d=>d.id===p.drinkId);if(!drink)return;const b=document.createElement("button");b.type="button";b.className="secondary-button";b.textContent=p.label+" · "+drink.name+" "+p.amount+" ml / "+p.abv+"%";b.addEventListener("click",()=>openPreset(p));els.quickAdd.append(b);});
+  const date=els.date.value, alcoholic=entries.some(e=>e.date===date&&Number(e.grams)>0);
+  els.dryDay.disabled=alcoholic||!validDate(date)||date>todayIso()||storageBlocked;
+  els.dryDay.textContent=alcoholic?"Šią dieną registruotas alkoholis":prefs.dryDays.includes(date)?"✓ Diena be alkoholio (atšaukti)":"Pažymėti dieną be alkoholio";
+}
+function toggleDryDay(date,mark) {
+  if(!validDate(date)||date>todayIso())return;
+  if(mark&&entries.some(e=>e.date===date&&Number(e.grams)>0))return showToast("Šią dieną jau yra įrašytas alkoholis.");
+  const dryDays=mark?[...new Set([...prefs.dryDays,date])]:prefs.dryDays.filter(d=>d!==date);
+  if(savePrefs({...prefs,dryDays})){refresh();showToast(mark?"Diena be alkoholio pažymėta.":"Pažymėjimas atšauktas.");}
 }
 
 function sum(items, key) {
