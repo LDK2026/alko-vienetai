@@ -1,4 +1,4 @@
-const CACHE_NAME = "alko-vienetai-v12";
+const CACHE_NAME = "alko-vienetai-v13";
 
 const APP_SHELL = [
   "./",
@@ -9,6 +9,13 @@ const APP_SHELL = [
   "./stats-calendar.js",
   "./stats-calendar.css",
   "./ui-v12.css",
+  "./goals-reminder.js",
+  "./goals-reminder.css",
+  "./longterm.js",
+  "./longterm.css",
+  "./report-pdf.js",
+  "./report-pdf.css",
+  "./backup-tools.js",
   "./manifest.webmanifest",
   "./offline.html",
   "./assets/app-icon-192.png",

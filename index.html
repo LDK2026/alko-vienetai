@@ -17,13 +17,16 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="ui-v12.css">
   <link rel="stylesheet" href="stats-calendar.css">
+  <link rel="stylesheet" href="goals-reminder.css">
+  <link rel="stylesheet" href="longterm.css">
+  <link rel="stylesheet" href="report-pdf.css">
 </head>
 
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div>
-        <p class="eyebrow">Asmeninis dienoraštis · v1.2</p>
+        <p class="eyebrow">Asmeninis dienoraštis · v1.3</p>
         <h1>Alko Vienetai</h1>
       </div>
 
@@ -35,6 +38,7 @@
     <main>
       <p class="storage-warning" id="storageWarning" role="alert" hidden></p>
       <div id="toast" class="toast" role="status" hidden></div>
+      <div id="reminderExtra" hidden></div>
       <section class="hero-panel" aria-labelledby="todayTitle">
         <div class="hero-summary">
           <div class="hero-stat-card">
@@ -198,9 +202,13 @@
           </div>
         </div>
 
+        <nav class="stats-jumps" aria-label="Statistikos skyriai"><a href="#longtermExtra">Ilgalaikė analizė</a><a href="#calendarExtra">Kalendorius</a><a href="#reportExtra">PDF ataskaita</a></nav>
         <div id="statsExtra"></div>
+        <div id="goalsExtra"></div>
         <div class="breakdown" id="drinkBreakdown"></div>
+        <div id="longtermExtra"></div>
         <div id="calendarExtra"></div>
+        <div id="reportExtra"></div>
       </section>
 
       <section class="screen" id="historyScreen" hidden>
@@ -237,11 +245,13 @@
           <p class="muted small">Ribos yra tavo asmeniniai tikslai, o ne medicininė saugaus vartojimo garantija. 1 SAV = 10 g gryno alkoholio.</p>
           <label>Išvaizda <select id="themeSelect"><option value="light">Šviesi</option><option value="dark">Tamsi</option><option value="system">Pagal įrenginį</option></select></label>
 
+          <div id="goalsSettings"></div>
           <div class="data-tools backup-panel">
             <h2>Duomenys</h2>
             <p class="muted small" id="backupInfo"></p>
+            <p class="muted small" id="lastBackupInfo"></p>
             <div class="data-actions">
-              <button type="button" id="exportDataButton" class="secondary-button">Atsarginė kopija (JSON)</button>
+              <button type="button" id="exportDataButton" class="secondary-button">Paruošti JSON kopiją</button>
               <button type="button" id="csvExportButton" class="secondary-button">Excel (CSV)</button>
               <button type="button" id="recoveryExportButton" class="secondary-button">Kopija prieš atnaujinimą</button>
               <label class="secondary-button file-button">
@@ -250,8 +260,16 @@
               </label>
             </div>
             <details class="backup-details">
-              <summary>Tekstinė kopija</summary>
-              <p class="muted small">Jei failas neatsisiunčia, nukopijuok visą tekstą į privačią pastabą.</p>
+              <summary>Kopija ir perkėlimas į kitą įrenginį</summary>
+              <div id="backupPrepared" hidden>
+                <p id="backupVerification" class="muted small"></p>
+                <div class="data-actions">
+                  <button type="button" class="secondary-button" id="saveBackupFile">Išsaugoti JSON failą</button>
+                  <button type="button" class="secondary-button" id="shareBackupFile">Dalintis failu</button>
+                  <button type="button" class="secondary-button" id="confirmBackupSaved">Patvirtinti, kad išsaugojau kopiją</button>
+                </div>
+              </div>
+              <p class="muted small">Jei failas neatsisiunčia, nukopijuok visą tekstą į privačią pastabą. Perkeliant į kitą telefoną, pirmiausia patikrink įrašų skaičių, tada naudok „Importuoti“ arba tekstą įklijuok žemiau. Nevalyk seno įrenginio, kol patikrinai naują.</p>
               <label>
                 Eksportas
                 <textarea id="backupText" readonly rows="4"></textarea>
@@ -281,6 +299,10 @@
 
   <script src="data-safety.js" defer></script>
   <script src="stats-calendar.js" defer></script>
+  <script src="goals-reminder.js" defer></script>
+  <script src="longterm.js" defer></script>
+  <script src="report-pdf.js" defer></script>
+  <script src="backup-tools.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

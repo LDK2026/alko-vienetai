@@ -3,7 +3,7 @@ const ETHANOL_DENSITY = 0.789;
 const STORAGE_KEY = "alko.entries";
 const SETTINGS_KEY = "alko.settings";
 const EXPORT_VERSION = 1;
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 const PREF_KEY = "alko.preferences.v12";
 let storageBlocked = false;
 let storageProblem = "";
@@ -182,6 +182,7 @@ let editingId = null;
 let toastTimer;
 let historyLimit = 60;
 let lastDeleted = null;
+let preparedBackup = null;
 let statsPeriodType = "week";
 let statsAnchorDate = new Date();
 
@@ -201,6 +202,12 @@ const els = {
   recovery: document.querySelector("#recoveryExportButton"),
   copyBackup: document.querySelector("#copyBackupButton"),
   backupInfo: document.querySelector("#backupInfo"),
+  lastBackupInfo: document.querySelector("#lastBackupInfo"),
+  backupPrepared: document.querySelector("#backupPrepared"),
+  backupVerification: document.querySelector("#backupVerification"),
+  saveBackupFile: document.querySelector("#saveBackupFile"),
+  shareBackupFile: document.querySelector("#shareBackupFile"),
+  confirmBackupSaved: document.querySelector("#confirmBackupSaved"),
   date: document.querySelector("#dateInput"),
   prevDate: document.querySelector("#prevDateButton"),
   nextDate: document.querySelector("#nextDateButton"),
@@ -280,6 +287,8 @@ function init() {
   updateViewportMetrics();
   refresh();
   scheduleDateSync();
+  setInterval(()=>window.AlkoGoals?.updateReminder(),60000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)window.AlkoGoals?.updateReminder();});
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./service-worker.js", {updateViaCache:"none"}).catch(() => {});
@@ -298,6 +307,9 @@ function bindEvents() {
   els.csv.addEventListener("click", () => exportCsv());
   els.recovery.addEventListener("click", exportRecovery);
   els.copyBackup.addEventListener("click", copyBackup);
+  els.saveBackupFile.addEventListener("click",()=>savePreparedBackup("save"));
+  els.shareBackupFile.addEventListener("click",()=>savePreparedBackup("share"));
+  els.confirmBackupSaved.addEventListener("click",()=>confirmPreparedBackup("user-confirmed"));
   window.addEventListener("storage", (event) => {
     if (event.key === STORAGE_KEY || event.key === SETTINGS_KEY || event.key === PREF_KEY) {
       // Do not write a stale in-memory copy from a second open tab.
@@ -538,10 +550,19 @@ function refresh() {
   renderHistory();
   renderQuickAdd();
   els.backupInfo.textContent = entries.length + " įrašų šiame įrenginyje. Duomenys nesiunčiami į serverį.";
+  renderLastBackup();
   if (window.AlkoStats) AlkoStats.render({ entries, dryDays: prefs.dryDays, statsPeriodType, statsRange, settings,
     onSelectDate(date) { els.date.value = date; autoDate = date === todayIso(); activateTab("log"); renderQuickAdd(); },
     onToggleDryDay: toggleDryDay
   });
+  if(window.AlkoGoals)AlkoGoals.render({entries,dryDays:prefs.dryDays,prefs,
+    onSave(patch){if(savePrefs({...prefs,...patch})){refresh();showToast("Nustatymai išsaugoti.");return true;}return false;},
+    onLog(date){els.date.value=date;autoDate=true;activateTab("log");renderQuickAdd();els.drinkGrid.scrollIntoView({block:"start"});},
+    onDry(date){toggleDryDay(date,true);},
+    async onCalendar(text,time,status){const result=await downloadText(text,"dienos-irasas.ics","text/calendar");status.textContent=result==="saved"?"Kalendoriaus failas išsaugotas. Atverk jį ir patvirtink kasdienį kartojimą.":result==="cancel"?"Išsaugojimas atšauktas.":"Failas paruoštas. Patikrink atsisiuntimus arba kalendoriuje rankiniu būdu nustatyk „Dienos įrašas“ kasdien "+time+".";}
+  });
+  if(window.AlkoLongterm)AlkoLongterm.render({entries,dryDays:prefs.dryDays});
+  if(window.AlkoPDF)AlkoPDF.render({entries,dryDays:prefs.dryDays});
 }
 
 function renderRisk(periodUnits) {
@@ -734,7 +755,7 @@ function saveSettings() {
   const values = { daily: Number(els.dailyLimit.value), weekly: Number(els.weeklyLimit.value), monthly: Number(els.monthlyLimit.value), yearly: Number(els.yearlyLimit.value) };
   if (Object.values(values).some(v=>!Number.isFinite(v)||v<=0)) return showToast("Ribos turi būti teigiami skaičiai.");
   if (!writeValue(SETTINGS_KEY,{...settings,...values})) return;
-  settings={...settings,...values}; refresh(); showToast("Ribos išsaugotos.");
+  settings={...settings,...values}; invalidatePrepared(); refresh(); showToast("Ribos išsaugotos.");
 }
 
 function backupText() {
@@ -762,30 +783,56 @@ async function downloadText(value, filename, mime) {
   link.href=url; link.download=filename; document.body.append(link); link.click(); link.remove(); setTimeout(()=>URL.revokeObjectURL(url),2000);
   return "attempt";
 }
+function renderLastBackup(){
+  if(!window.AlkoBackup)return;try{const info=AlkoBackup.readLastConfirmed(localStorage);
+    if(!info){els.lastBackupInfo.textContent="Atskirai išsaugota kopija dar nepatvirtinta.";return;}
+    const date=info.confirmedAt||info.savedAt||info.exportedAt||"";const count=info.entryCount??info.meta?.entryCount;
+    els.lastBackupInfo.textContent="Paskutinė patvirtinta kopija: "+(date?new Date(date).toLocaleString("lt-LT"):"")+(count!==undefined?" · "+count+" įrašų":"")+(count!==undefined&&count!==entries.length?" (istorija pasikeitė)":"")+".";
+  }catch{els.lastBackupInfo.textContent="Kopijų istorijos nepavyko perskaityti.";}
+}
 async function exportData() {
-  const value=backupText();
   els.backupText.closest("details").open=true;
-  const result=await downloadText(value,"alko-vienetai-"+todayIso()+".json","application/json");
-  if(result==="saved")showDataStatus("Failas su "+entries.length+" įrašų išsaugotas.");
-  else if(result==="share")showDataStatus("Kopija su "+entries.length+" įrašų perduota dalijimosi langui. Patikrink, ar išsaugojai.");
-  else if(result==="cancel")showDataStatus("Kopija paruošta. Failo išsaugojimas atšauktas.");
-  else showDataStatus("Paruošta "+entries.length+" įrašų. Patikrink aplanką Atsisiuntimai; jei failo nėra, naudok „Kopijuoti visą kopiją“.");
+  if(storageBlocked){preparedBackup=null;els.backupPrepared.hidden=true;backupText();showDataStatus("Duomenų skaitymo įspėjimas: paruoštas atkūrimo tekstas. Jo neimportuok nepatikrinęs.");return;}
+  try {
+    const captured={entries,settings,prefs};const nextBackup=await AlkoBackup.makeBackup(entries,settings,prefs);
+    if(entries!==captured.entries||settings!==captured.settings||prefs!==captured.prefs)return showDataStatus("Duomenys pasikeitė. Paruošk kopiją dar kartą.");
+    preparedBackup=nextBackup;
+    els.backupText.value=preparedBackup.text;
+    els.backupPrepared.hidden=false;
+    els.backupVerification.textContent="Paruošta "+preparedBackup.meta.entryCount+" įrašų. "+(preparedBackup.payload.checksum?"Kontrolinė suma sugeneruota. ":"")+"Pasirink, kaip išsaugoti.";
+    showDataStatus("Kopija paruošta. Jos dar neišsaugojai atskirame faile.");
+  }catch(error){showDataStatus("Nepavyko paruošti patikrintos kopijos: "+error.message);}
+}
+async function savePreparedBackup(method){
+  if(!preparedBackup)return showDataStatus("Pirmiausia paruošk JSON kopiją.");
+  try {
+    const copy=preparedBackup;
+    const result=await (method==="share"?AlkoBackup.shareFile(copy):AlkoBackup.saveFile(copy));
+    showDataStatus(result.message);
+    if(result.status==="verified-file")await confirmPreparedBackup("verified-file",true,copy);
+  }catch(error){showDataStatus("Nepavyko išsaugoti kopijos: "+error.message);}
+}
+async function confirmPreparedBackup(method,verified=false,copy=preparedBackup){
+  if(!copy)return showDataStatus("Pirmiausia paruošk JSON kopiją.");
+  if(!verified&&!confirm("Ar patikrinai, kad JSON failas arba visas tekstas išsaugotas atskirai?"))return;
+  try {await AlkoBackup.confirmSaved(localStorage,copy,method);renderLastBackup();showDataStatus("Kopijos išsaugojimas patvirtintas. Pasilik ją saugioje vietoje.");}
+  catch(error){showDataStatus("Kopijos būsenos išsaugoti nepavyko: "+error.message);}
 }
 async function copyBackup(event) {
   event?.preventDefault();
-  const value=els.backupText.value||backupText(); els.backupText.closest("details").open=true;
-  try { await navigator.clipboard.writeText(value); showDataStatus("Visa kopija nukopijuota. Įklijuok ją į privačią pastabą."); }
-  catch {
-    els.backupText.focus(); els.backupText.select(); els.backupText.setSelectionRange(0,value.length);
-    let ok=false; try { ok=document.execCommand("copy"); } catch {}
-    showDataStatus(ok?"Visa kopija nukopijuota.":"Pažymėtas visas tekstas. Paspausk „Kopijuoti“.");
+  if(!els.backupText.value){await exportData();}
+  if(preparedBackup && els.backupText.value===preparedBackup.text){
+    const result=await AlkoBackup.copyText(preparedBackup,els.backupText);showDataStatus(result.message);return;
   }
+  const value=els.backupText.value||backupText();els.backupText.closest("details").open=true;
+  try {await navigator.clipboard.writeText(value);showDataStatus("Visa kopija nukopijuota. Įklijuok ją į privačią pastabą.");}
+  catch {els.backupText.focus();els.backupText.select();els.backupText.setSelectionRange(0,value.length);let ok=false;try{ok=document.execCommand("copy");}catch{}showDataStatus(ok?"Visa kopija nukopijuota.":"Pažymėtas visas tekstas. Paspausk „Kopijuoti“.");}
 }
 async function exportRecovery() {
   try {
     const snapshot=AlkoData.readRecovery(localStorage,AlkoData.BACKUP_PREFIX+APP_VERSION);
     if(!snapshot)return showDataStatus("Šiame įrenginyje prieš atnaujinimą įrašų nebuvo arba kopija dar nesukurta.");
-    const value=JSON.stringify(snapshot,null,2);els.backupText.value=value;els.backupText.closest("details").open=true;
+    const value=JSON.stringify(snapshot,null,2);preparedBackup=null;els.backupPrepared.hidden=true;els.backupText.value=value;els.backupText.closest("details").open=true;
     const result=await downloadText(value,"alko-vienetai-pries-"+APP_VERSION+".json","application/json");
     showDataStatus(result==="saved"?"Atnaujinimo kopija išsaugota.":"Atnaujinimo kopija paruošta. Gali nukopijuoti visą tekstą arba patikrinti atsisiuntimus.");
   }catch(error){showDataStatus("Nepavyko gauti vietinės kopijos: "+error.message);}
@@ -829,9 +876,12 @@ async function importTextData() {
 
 async function importPayload(payload) {
   if (storageBlocked) throw Error("Duomenų įrašymas sustabdytas, kad neprarastum istorijos.");
-  const imported=AlkoData.parseBackup(payload);
-  const next=AlkoData.mergeEntries(entries,imported.entries);
-  if (!confirm("Kopijoje "+imported.entries.length+" įrašų. Bus pridėta "+(next.length-entries.length)+" naujų įrašų. Tęsti?")) return;
+  const preflightEntries=entries;
+  const imported=await AlkoBackup.preflight(payload,preflightEntries);
+  if(entries!==preflightEntries)throw Error("Istorija pasikeitė tikrinant kopiją. Pabandyk dar kartą.");
+  const next=imported.mergedEntries;
+  const integrity=imported.integrity==="verified"?"Kontrolinė suma patikrinta.":"Senesnė kopija be kontrolinės sumos. Duomenų struktūra patikrinta.";
+  if (!confirm(integrity+" Kopijoje "+imported.entries.length+" įrašų. Bus pridėta "+(next.length-entries.length)+" naujų įrašų. Po atkūrimo: "+next.length+". Tęsti?")) return;
   const importedSettings=imported.settings;
   const nextSettings=importedSettings ? {...settings,...importedSettings} : settings;
   const before=entries.length;
@@ -847,7 +897,7 @@ async function importPayload(payload) {
     loadedValues.set(STORAGE_KEY,next); loadedValues.set(SETTINGS_KEY,nextSettings);
     if(nextPrefs){prefs=nextPrefs;loadedValues.set(PREF_KEY,nextPrefs);els.theme.value=prefs.theme;applyTheme();}
   } catch(error) { blockStorage("Importas sustabdytas: "+error.message); throw error; }
-  entries=next; settings=nextSettings; updateSettingsInputs();
+  entries=next; settings=nextSettings; invalidatePrepared(); updateSettingsInputs();
   refresh(); showDataStatus("Importuota "+(entries.length-before)+" naujų įrašų. Istorijoje "+entries.length+".");
 }
 
@@ -911,11 +961,12 @@ function writeValue(key,value) {
   if(storageBlocked){showToast("Duomenų keitimas sustabdytas. Išsisaugok kopiją.");return false;}
   try { AlkoData.write(localStorage,key,value,loadedValues.get(key)??null); loadedValues.set(key,value); return true; } catch(error){blockStorage("Nepavyko saugiai išsaugoti: "+error.message); return false;}
 }
-function saveEntries(next){if(!writeValue(STORAGE_KEY,next))return false;entries=next;return true;}
+function saveEntries(next){if(!writeValue(STORAGE_KEY,next))return false;entries=next;invalidatePrepared();return true;}
 function readJson(key,fallback) {
   try {const raw=localStorage.getItem(key);const value=AlkoData.read(localStorage,key,fallback);loadedValues.set(key,raw===null?null:JSON.parse(raw));return value;} catch(error){storageBlocked=true;storageProblem="Nepavyko perskaityti vietinių duomenų: "+error.message;return fallback;}
 }
-function savePrefs(next){if(!writeValue(PREF_KEY,next))return false;prefs=next;return true;}
+function savePrefs(next){if(!writeValue(PREF_KEY,next))return false;prefs=next;invalidatePrepared();return true;}
+function invalidatePrepared(){if(preparedBackup){preparedBackup=null;els.backupPrepared.hidden=true;els.backupText.value="";showDataStatus("Duomenys atnaujinti. Prieš išsaugant paruošk naują kopiją.");}}
 function applyTheme(){document.documentElement.dataset.theme=prefs.theme==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):prefs.theme;}
 function validDate(value) {
   if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;

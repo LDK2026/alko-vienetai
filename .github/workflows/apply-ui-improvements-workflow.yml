@@ -4,6 +4,7 @@ on:
     branches:
       - main
       - alko-release-v12
+      - alko-release-v13
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +22,15 @@ jobs:
           node --check service-worker.js
           node --check data-safety.js
           node --check stats-calendar.js
+          node --check goals-reminder.js
+          node --check longterm.js
+          node --check report-pdf.js
+          node --check backup-tools.js
       - name: Data and calendar safety
         run: |
           node tests/data-safety.test.js
           node tests/stats-calendar.test.js
+          node tests/longterm.test.js
+          node tests/report-pdf.test.js
+          node tests/backup-tools.test.js
+          node tests/goals-reminder.test.js

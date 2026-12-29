@@ -1,0 +1,10 @@
+const assert=require("node:assert/strict");const G=require("../goals-reminder.js");const entries=[{date:"2026-12-28",units:2},{date:"2026-12-29",units:0},{date:"2026-12-28",units:1}];
+const p=G.getProgress(entries,["2026-12-28","2026-12-29"],"2026-12-30");assert.deepEqual(p.week,{confirmed:1,drinking:1,zeroUnconfirmed:0,unknown:1});
+assert.deepEqual(G.getProgress(entries,[],"2026-12-30").week,{confirmed:0,drinking:1,zeroUnconfirmed:1,unknown:1});
+assert.equal(G.due([],[],{reminderEnabled:true,reminderTime:"20:00"},new Date(2026,11,29,20,1)),true);
+assert.equal(G.due(entries,[],{reminderEnabled:true,reminderTime:"20:00"},new Date(2026,11,29,20,1)),false);
+assert.equal(G.due([],["2026-12-29"],{reminderEnabled:true,reminderTime:"20:00"},new Date(2026,11,29,20,1)),false);
+assert.equal(G.due([],[],{reminderEnabled:true,reminderTime:"20:00"},new Date(2026,11,29,19,59)),false);
+assert.equal(G.normalize({weeklyDryGoal:8,monthlyDryGoal:29}).weeklyDryGoal,0);
+const cal=G.ics("20:00",new Date(2026,11,29,21));assert.ok(cal.includes("DTSTART:20261230T200000"));assert.ok(cal.includes("RRULE:FREQ=DAILY"));assert.ok(cal.includes("CLASS:PRIVATE"));assert.ok(!cal.includes("alkoholio"));assert.throws(()=>G.ics("99:99"));
+console.log("Goals, distinction between dry/unknown, reminder time and calendar tests passed");

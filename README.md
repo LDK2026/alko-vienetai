@@ -32,6 +32,16 @@ Duomenys saugomi tik vartotojo naršyklės `localStorage`.
 
 ## Saugus atnaujinimas
 
-Neišdiek senos programėlės, nevalyk jos duomenų ir nekeisk svetainės kilmės (origin) ar Android paketo tapatybės. PWA leidimas 1.2.0 nekeičia `alko.entries` ir `alko.settings` raktų, neperskaičiuoja senų įrašų. Prieš pirmą šios versijos keitimą sukuria vietinę kopiją. Nustatymų skiltyje galima išsaugoti JSON failą arba nukopijuoti visą tekstą; Android WebView gali nepalaikyti failų atsisiuntimo, todėl patikrink failą arba išsaugok tekstinę kopiją. Seną APK palik įdiegtą. Atskirame įrenginyje duomenys automatiškai nesinchronizuojami.
+Neišdiek senos programėlės, nevalyk jos duomenų ir nekeisk svetainės kilmės (origin) ar Android paketo tapatybės. PWA leidimai 1.2.0 ir 1.3.0 nekeičia `alko.entries` ir `alko.settings` raktų, neperskaičiuoja senų įrašų. Prieš pirmą šios versijos keitimą sukuria vietinę kopiją. Nustatymų skiltyje galima išsaugoti JSON failą arba nukopijuoti visą tekstą; Android WebView gali nepalaikyti failų atsisiuntimo, todėl patikrink failą arba išsaugok tekstinę kopiją. Seną APK palik įdiegtą. Atskirame įrenginyje duomenys automatiškai nesinchronizuojami.
 
 Testai: `node tests/data-safety.test.js` ir `node tests/stats-calendar.test.js`.
+
+## 1.3 naujovės
+
+- Metinė analizė, ankstesnių metų palyginimas ir 30/90/365 dienų grafikai. Neužregistruotos dienos neskaičiuojamos kaip patvirtintos dienos be alkoholio.
+- Savaitės ir mėnesio asmeniniai tikslai, neprivalomas vietinis priminimas (veikiant programėlei) ir kasdienis kalendoriaus `.ics` priminimas uždarytai programėlei.
+- PDF ataskaitos generuojamos vietoje. Galimi PDF, spausdinimas arba tekstinė suvestinė.
+- JSON kopija su SHA-256 ir įrašų skaičiumi; importo peržiūra ir patvirtinimas. Jeigu Android WebView nepalaiko failo atsisiuntimo, išsaugok visą kopijos tekstą privačiai. Išsaugotą failą patikrink prieš perkeldamas duomenis.
+- Nėra paskyros, nuotolinio sinchronizavimo ar kitų duomenų perdavimo serveriui. Kopija prieš atnaujinimą yra įrenginio saugykloje, ne nepriklausomoje debesies kopijoje.
+
+Testai: `for f in tests/*.test.js; do node "$f" || exit; done`.
